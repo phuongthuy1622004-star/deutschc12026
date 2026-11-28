@@ -78,7 +78,9 @@ let state = {
   // Active Swiping study state
   activeSwipe: {
     cards: [],
-    currentIndex: 0
+    currentIndex: 0,
+    isDailyTaskMode: false,
+    taskDate: null
   },
   
   // Matching Game state
@@ -176,7 +178,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Register service worker for PWA
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=59')
+    navigator.serviceWorker.register('./sw.js?v=60')
       .then((reg) => {
         reg.update();
         console.log('Service Worker Registered & Updated');
@@ -599,6 +601,11 @@ function showPage(pageId) {
   if (state.sprintGame.timerInterval) {
     clearInterval(state.sprintGame.timerInterval);
     state.sprintGame.timerInterval = null;
+  }
+
+  if (pageId !== 'active-study-page') {
+    state.activeSwipe.isDailyTaskMode = false;
+    state.activeSwipe.taskDate = null;
   }
 
   document.querySelectorAll('.page').forEach(page => {
@@ -1969,6 +1976,7 @@ function runPassiveAutoplayStep() {
 function startActiveSwipeStudy() {
   state.activeSwipe.currentIndex = 0;
   state.activeSwipe.isDailyTaskMode = false;
+  state.activeSwipe.taskDate = null;
   
   // Use sliced page list
   state.vocabList = getActiveStudyWords();
@@ -2960,6 +2968,8 @@ function restoreVocabList() {
 }
 
 function goBackFromStudy() {
+  state.activeSwipe.isDailyTaskMode = false;
+  state.activeSwipe.taskDate = null;
   restoreVocabList();
   
   // Safety check pagination
@@ -4180,8 +4190,21 @@ const DailyTaskService = {
   },
   
   completeCard(wordId) {
-    const todayStr = getTodayDateString();
-    let task = this.getTodayTask();
+    const taskDate = (state.activeSwipe && state.activeSwipe.isDailyTaskMode && state.activeSwipe.taskDate)
+      ? state.activeSwipe.taskDate
+      : getTodayDateString();
+    let task = null;
+    const cachedTaskStr = localStorage.getItem(`daily_task_${taskDate}`);
+    if (cachedTaskStr) {
+      try {
+        task = JSON.parse(cachedTaskStr);
+      } catch (e) {
+        console.error('Error parsing daily task:', e);
+      }
+    }
+    if (!task) {
+      task = this.getTodayTask();
+    }
     if (!task) return;
     
     if (!task.completed_ids) {
@@ -4204,7 +4227,7 @@ const DailyTaskService = {
       if (task.is_vocab_completed && !task.is_completed) {
         task.is_completed = true;
         task.completed_at = new Date().toISOString();
-        StreakService.completeDailyTask(todayStr);
+        StreakService.completeDailyTask(taskDate);
       }
       
       this.saveTask(task);
@@ -4216,6 +4239,9 @@ const DailyTaskService = {
 const ReviewService = {
   handleSwipe(wordId, swipeAction) {
     const todayStr = getTodayDateString();
+    const studyDate = (state.activeSwipe && state.activeSwipe.isDailyTaskMode && state.activeSwipe.taskDate)
+      ? state.activeSwipe.taskDate
+      : todayStr;
     
     // Find the word in memory
     const word = state.allVocab.find(w => w.id === wordId);
@@ -4230,14 +4256,14 @@ const ReviewService = {
         word.status = 'remembered';
         word.repetition_count = 1;
         word.interval_days = SRSService.getIntervalDays(1);
-        word.last_reviewed_date = todayStr;
-        word.next_review_date = SRSService.calculateNextReviewDate(todayStr, word.interval_days);
+        word.last_reviewed_date = studyDate;
+        word.next_review_date = SRSService.calculateNextReviewDate(studyDate, word.interval_days);
       } else if (currentStatus === 'remembered' || currentStatus === 'remember') {
         word.status = 'remembered';
         word.repetition_count = (word.repetition_count || 0) + 1;
         word.interval_days = SRSService.getIntervalDays(word.repetition_count);
-        word.last_reviewed_date = todayStr;
-        word.next_review_date = SRSService.calculateNextReviewDate(todayStr, word.interval_days);
+        word.last_reviewed_date = studyDate;
+        word.next_review_date = SRSService.calculateNextReviewDate(studyDate, word.interval_days);
       }
     } else {
       // swipeAction is 'unlearned' or 'learning'
@@ -4425,6 +4451,13 @@ function getTodayDateStringFormatted() {
 
 function updateDailyTaskUI() {
   const todayStr = getTodayDateString();
+  
+  // If user is currently in a midnight-spanning study session for a specific task date,
+  // do not generate or switch to today's task until they finish or exit.
+  if (state.activeSwipe && state.activeSwipe.isDailyTaskMode && state.activeSwipe.taskDate && state.activeSwipe.taskDate !== todayStr) {
+    return;
+  }
+  
   let task = DailyTaskService.getTodayTask();
   if (!task && state.allVocab.length > 0) {
     task = DailyTaskService.generateTodayTask(state.allVocab);
@@ -4531,6 +4564,7 @@ function startDailyTaskSwipeStudy() {
   }
   
   state.activeSwipe.isDailyTaskMode = true;
+  state.activeSwipe.taskDate = currentTask ? (currentTask.date || currentTask.id || getTodayDateString()) : getTodayDateString();
   
   showPage('active-study-page');
   renderSwipeCardStack();
