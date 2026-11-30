@@ -27,6 +27,51 @@ function safeCompareString(a, b) {
   return strA.localeCompare(strB);
 }
 
+// Accent/umlaut-insensitive text normalizer for intelligent search
+function normalizeSearchText(str) {
+  if (!str) return '';
+  return String(str)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/ß/g, 'ss')
+    .trim();
+}
+
+// Master vocabulary search function across all decks
+function searchVocabList(term) {
+  if (!term) return [];
+  const rawTerm = term.toLowerCase().trim();
+  const normTerm = normalizeSearchText(term);
+  
+  return state.allVocab.filter(item => {
+    if (!item) return false;
+    const word = (item.word || '').toLowerCase();
+    const vn = (item.meaning_vn || item.meaning || '').toLowerCase();
+    const en = (item.meaning_en || '').toLowerCase();
+    const topic = (item.topic || '').toLowerCase();
+    
+    // Direct match
+    if (word.includes(rawTerm) || vn.includes(rawTerm) || en.includes(rawTerm) || topic.includes(rawTerm)) {
+      return true;
+    }
+    
+    // Accent-insensitive / umlaut-insensitive match (e.g. "uber" -> "über", "ngoi nha" -> "ngôi nhà")
+    if (normTerm && normTerm.length > 0) {
+      const normWord = normalizeSearchText(item.word);
+      const normVn = normalizeSearchText(item.meaning_vn || item.meaning);
+      const normEn = normalizeSearchText(item.meaning_en);
+      const normTopic = normalizeSearchText(item.topic);
+      if (normWord.includes(normTerm) || normVn.includes(normTerm) || normEn.includes(normTerm) || normTopic.includes(normTerm)) {
+        return true;
+      }
+    }
+    
+    return false;
+  });
+}
+
 // GLOBAL ERROR HANDLER FOR EASY PWA DEBUGGING ON MOBILE
 window.onerror = function(message, source, lineno, colno, error) {
   alert(`Error: ${message}\nLine: ${lineno}\nSource: ${source}`);
@@ -178,7 +223,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Register service worker for PWA
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=60')
+    navigator.serviceWorker.register('./sw.js?v=61')
       .then((reg) => {
         reg.update();
         console.log('Service Worker Registered & Updated');
@@ -691,24 +736,31 @@ function setupEventListeners() {
 
 
   // Main screen search across all decks
-  document.getElementById('main-vocab-search').addEventListener('input', (e) => {
-    const term = e.target.value.toLowerCase().trim();
-    const resultsSection = document.getElementById('main-search-results-section');
-    const decksSection = document.getElementById('decks-section');
-    
-    if (term === '') {
-      resultsSection.style.display = 'none';
-      decksSection.style.display = 'block';
-      document.getElementById('main-search-results-container').innerHTML = '';
-    } else {
-      resultsSection.style.display = 'block';
-      decksSection.style.display = 'none';
+  const mainSearchInput = document.getElementById('main-vocab-search');
+  if (mainSearchInput) {
+    const handleSearchInput = (e) => {
+      const term = e.target.value.trim();
+      const resultsSection = document.getElementById('main-search-results-section');
+      const decksSection = document.getElementById('decks-section');
       
-      // Sort results alphabetically
-      filtered.sort((a, b) => safeCompareString(a.word, b.word));
-      renderMainSearchResults(filtered);
-    }
-  });
+      if (term === '') {
+        resultsSection.style.display = 'none';
+        decksSection.style.display = 'block';
+        document.getElementById('main-search-results-container').innerHTML = '';
+      } else {
+        resultsSection.style.display = 'block';
+        decksSection.style.display = 'none';
+        
+        const filtered = searchVocabList(term);
+        // Sort results alphabetically
+        filtered.sort((a, b) => safeCompareString(a.word, b.word));
+        renderMainSearchResults(filtered);
+      }
+    };
+
+    mainSearchInput.addEventListener('input', handleSearchInput);
+    mainSearchInput.addEventListener('search', handleSearchInput);
+  }
 
   
   // MODAL CLOSE
@@ -1096,7 +1148,7 @@ function renderTopicWords() {
     
     // Single click row to open static flashcard view
     row.addEventListener('click', () => {
-      openSingleWordFlashcard(word, pageItems);
+      openSingleWordFlashcard(word, pageItems, 'topic-dashboard-page');
     });
     
     // Cycle status on dot tap (Unlearned -> Learning -> Remembered -> Unlearned)
@@ -1493,7 +1545,8 @@ function renderMainSearchResults(list) {
   const container = document.getElementById('main-search-results-container');
   container.innerHTML = '';
   
-  document.getElementById('main-search-results-title').textContent = `Search Results (${list.length} words)`;
+  const countText = list.length > 100 ? `Search Results (First 100 of ${list.length} words)` : `Search Results (${list.length} words)`;
+  document.getElementById('main-search-results-title').textContent = countText;
   
   if (list.length === 0) {
     container.innerHTML = `
@@ -1504,7 +1557,9 @@ function renderMainSearchResults(list) {
     return;
   }
   
-  list.forEach(word => {
+  const displayItems = list.slice(0, 100);
+  
+  displayItems.forEach(word => {
     const row = document.createElement('div');
     row.className = 'topic-word-item';
     row.style.cursor = 'pointer';
@@ -1525,11 +1580,13 @@ function renderMainSearchResults(list) {
     else if (word.status === 'learning') dotClass = 'learning';
     else dotClass = 'unlearned'; // new, not_memorized, undefined
     
+    const topicTag = word.topic ? `<span style="font-size: 11px; font-weight: normal; color: var(--text-secondary); background: rgba(0,0,0,0.05); padding: 1px 6px; border-radius: 4px; margin-left: 6px;">${word.topic}</span>` : '';
+    
     row.innerHTML = `
       <div class="topic-word-left">
         <span class="row-speaker" style="color: #9CA3AF; font-size: 14px; flex-shrink: 0; margin-right: 4px;">🔊</span>
         <div class="topic-word-details">
-          <div class="topic-word-spelling">${wordText}</div>
+          <div class="topic-word-spelling">${wordText}${topicTag}</div>
           <div class="topic-word-meaning">${meaningText}</div>
         </div>
       </div>
@@ -1550,7 +1607,7 @@ function renderMainSearchResults(list) {
     
     // Single click row to open static flashcard view
     row.addEventListener('click', () => {
-      openSingleWordFlashcard(word, list);
+      openSingleWordFlashcard(word, list, 'vocab-page');
     });
     
     const dot = row.querySelector('.status-dot');
@@ -1569,12 +1626,9 @@ function renderMainSearchResults(list) {
       
       setTimeout(() => {
         // Re-filter main search
-        const term = document.getElementById('main-vocab-search').value.toLowerCase().trim();
+        const term = document.getElementById('main-vocab-search').value.trim();
         if (term) {
-          const filtered = state.allVocab.filter(item => 
-            (item.word || '').toLowerCase().includes(term) || 
-            (item.meaning_en || item.meaning || item.meaning_vn || '').toLowerCase().includes(term)
-          );
+          const filtered = searchVocabList(term);
           filtered.sort((a, b) => safeCompareString(a.word, b.word));
           renderMainSearchResults(filtered);
         }
@@ -2981,10 +3035,10 @@ function goBackFromStudy() {
   document.getElementById('topic-desc-dashboard').textContent = `${state.vocabList.length} words`;
   renderTopicWords();
   
-  showPage('topic-dashboard-page');
+  showPage(state.studySourcePage || 'topic-dashboard-page');
 }
 
-function openSingleWordFlashcard(word, activeListContext) {
+function openSingleWordFlashcard(word, activeListContext, sourcePage) {
   state.vocabList = [...activeListContext];
   const wordIdx = state.vocabList.findIndex(item => item.id === word.id);
   
@@ -2996,11 +3050,11 @@ function openSingleWordFlashcard(word, activeListContext) {
   }
   
   state.passive.isPlaying = false; // Pause autoplay mode
-  state.studySourcePage = 'topic-dashboard-page';
+  state.studySourcePage = sourcePage || 'topic-dashboard-page';
   updateBackButtonsTarget();
   
   showPage('passive-study-page');
-  document.getElementById('passive-topic-title').textContent = state.currentTopic || 'Vocabulary';
+  document.getElementById('passive-topic-title').textContent = word.topic || state.currentTopic || 'Vocabulary';
   renderPassiveCard();
   
   const btnPlay = document.getElementById('btn-passive-play');

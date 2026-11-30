@@ -1,10 +1,10 @@
 // CACHE VERSION — bump this every deployment to force iOS PWA to reload fresh files
-const CACHE_NAME = 'deutsch-c1-cache-v60';
+const CACHE_NAME = 'deutsch-c1-cache-v61';
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=60',
-  './app.js?v=60',
+  './style.css?v=61',
+  './app.js?v=61',
   './manifest.json',
   './icon.png'
 ];
