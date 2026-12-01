@@ -223,7 +223,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Register service worker for PWA
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=61')
+    navigator.serviceWorker.register('./sw.js?v=62')
       .then((reg) => {
         reg.update();
         console.log('Service Worker Registered & Updated');
@@ -686,6 +686,8 @@ function setupEventListeners() {
       
       if (tab === 'vocab') {
         showPage('vocab-page');
+        checkNewDayTransition();
+        syncDailyTaskForToday();
         loadStats();
       } else if (tab === 'grammar') {
         showPage('grammar-page');
@@ -3024,6 +3026,18 @@ function restoreVocabList() {
 function goBackFromStudy() {
   state.activeSwipe.isDailyTaskMode = false;
   state.activeSwipe.taskDate = null;
+  
+  const targetPage = state.studySourcePage || 'topic-dashboard-page';
+  checkNewDayTransition();
+  syncDailyTaskForToday();
+  updateUserStatsDashboard();
+
+  if (targetPage === 'vocab-page') {
+    showPage('vocab-page');
+    loadStats();
+    return;
+  }
+
   restoreVocabList();
   
   // Safety check pagination
@@ -3035,7 +3049,7 @@ function goBackFromStudy() {
   document.getElementById('topic-desc-dashboard').textContent = `${state.vocabList.length} words`;
   renderTopicWords();
   
-  showPage(state.studySourcePage || 'topic-dashboard-page');
+  showPage(targetPage);
 }
 
 function openSingleWordFlashcard(word, activeListContext, sourcePage) {
@@ -3092,26 +3106,33 @@ function getDaysDifference(dateStr1, dateStr2) {
   return Math.round((utc2 - utc1) / 86400000);
 }
 
-function initUserStats() {
+function isInMidnightSpanningSession() {
+  const todayStr = getTodayDateString();
+  return Boolean(
+    state.activeSwipe &&
+    state.activeSwipe.isDailyTaskMode &&
+    state.activeSwipe.taskDate &&
+    state.activeSwipe.taskDate !== todayStr
+  );
+}
+
+function checkNewDayTransition() {
+  if (isInMidnightSpanningSession()) return false;
+
   const todayStr = getTodayDateString();
   const lastActiveDate = localStorage.getItem('last_active_date');
-  
-  // Generate daily task and sync UI immediately
-  DailyTaskService.generateTodayTask(state.allVocab);
-  updateDailyTaskUI();
-  
   let statsChanged = false;
-  
+
   if (lastActiveDate && lastActiveDate !== todayStr) {
     // New day! Check missed days
     const diffDays = getDaysDifference(lastActiveDate, todayStr);
-    
+
     if (diffDays > 2) {
       // Miss từ 2 ngày trở lên (vượt quá grace period 1 ngày)
       const missedDays = diffDays - 1;
       const dailyGoal = parseInt(localStorage.getItem('daily_goal')) || 5;
       const accumulated = parseInt(localStorage.getItem('accumulated_words')) || 0;
-      
+
       localStorage.setItem('accumulated_words', accumulated + (missedDays * dailyGoal));
       localStorage.setItem('streak_missed_days', missedDays);
     } else if (diffDays === 2) {
@@ -3120,7 +3141,7 @@ function initUserStats() {
     } else {
       localStorage.setItem('streak_missed_days', 0);
     }
-    
+
     // Reset daily counters
     localStorage.setItem('today_studied_ids', JSON.stringify([]));
     localStorage.setItem('today_study_seconds', 0);
@@ -3136,17 +3157,74 @@ function initUserStats() {
     localStorage.setItem('daily_goal', 5);
     statsChanged = true;
   }
-  
+
   if (statsChanged) {
     saveStatsToDB();
   }
+  return statsChanged;
+}
+
+function syncDailyTaskForToday() {
+  if (isInMidnightSpanningSession()) return;
+
+  const todayStr = getTodayDateString();
+  const existingTask = DailyTaskService.getTodayTask();
+  if (existingTask) {
+    updateDailyTaskUI();
+    return;
+  }
+
+  if (state.isFirebaseInitialized && state.db) {
+    state.db.ref(`daily_tasks/${todayStr}`).once('value')
+      .then(snap => {
+        const remoteTask = snap.val();
+        if (remoteTask) {
+          localStorage.setItem(`daily_task_${todayStr}`, JSON.stringify(remoteTask));
+        } else if (state.allVocab.length > 0) {
+          DailyTaskService.generateTodayTask(state.allVocab);
+        }
+        updateDailyTaskUI();
+      })
+      .catch(err => {
+        console.error('Firebase sync daily task error:', err);
+        if (state.allVocab.length > 0) {
+          DailyTaskService.generateTodayTask(state.allVocab);
+        }
+        updateDailyTaskUI();
+      });
+  } else if (state.allVocab.length > 0) {
+    DailyTaskService.generateTodayTask(state.allVocab);
+    updateDailyTaskUI();
+  }
+}
+
+function initUserStats() {
+  // Check day transition first so today's counters reset cleanly
+  checkNewDayTransition();
+
+  // Generate/load daily task and sync UI immediately
+  syncDailyTaskForToday();
+
+  // Sync UI and date transition when PWA returns to foreground
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !isInMidnightSpanningSession()) {
+      checkNewDayTransition();
+      syncDailyTaskForToday();
+      updateUserStatsDashboard();
+    }
+  });
   
   // 5-second tick interval for tracking study time
   setInterval(() => {
+    if (!isInMidnightSpanningSession()) {
+      if (checkNewDayTransition()) {
+        syncDailyTaskForToday();
+        updateUserStatsDashboard();
+      }
+    }
+
     const activePage = document.querySelector('.page.active');
     if (!activePage) return;
-    
-    const todayStr = getTodayDateString();
     
     // 1. General study time tracking (passive, games, active study)
     if ([
@@ -3158,12 +3236,14 @@ function initUserStats() {
       'fill-blank-game-page',
       'mixed-game-page'
     ].includes(activePage.id)) {
-      let todaySecs = parseInt(localStorage.getItem('today_study_seconds')) || 0;
-      todaySecs += 5;
-      localStorage.setItem('today_study_seconds', todaySecs);
-      
-      saveStatsToDB();
-      updateUserStatsDashboard();
+      if (!isInMidnightSpanningSession()) {
+        let todaySecs = parseInt(localStorage.getItem('today_study_seconds')) || 0;
+        todaySecs += 5;
+        localStorage.setItem('today_study_seconds', todaySecs);
+        
+        saveStatsToDB();
+        updateUserStatsDashboard();
+      }
     }
     
     // 2. DW Lesson study time tracking (Task 2)
@@ -3201,7 +3281,14 @@ function initUserStats() {
 }
 
 function recordWordLearnedAction(wordId) {
+  // During a midnight-spanning session (finishing yesterday's task after 00:00),
+  // do NOT overwrite last_active_date or pollute today's new counters.
+  if (isInMidnightSpanningSession()) {
+    return;
+  }
+
   const todayStr = getTodayDateString();
+  checkNewDayTransition();
   
   localStorage.setItem('last_active_date', todayStr);
   
@@ -3921,6 +4008,15 @@ function openStreakGardenModal() {
       }
     }
   }
+
+  // Nếu có ngày bị miss giữa ngày học gần nhất và hôm nay (VD: miss hôm qua) thì hiển thị cây chết ở cuối vườn
+  if (sorted.length > 0) {
+    const trailingGap = getDaysDifference(sorted[sorted.length - 1], getTodayDateString()) - 1;
+    if (trailingGap > 0) {
+      const dead = deadIconFor(trailingGap);
+      gardenItems.push({ type: 'dead', emoji: dead.emoji, label: dead.label });
+    }
+  }
   
   // Tính tổng slot (tối thiểu 15, hàng 5)
   const totalSlots = Math.max(15, Math.ceil(gardenItems.length / 5) * 5);
@@ -4619,6 +4715,8 @@ function startDailyTaskSwipeStudy() {
   
   state.activeSwipe.isDailyTaskMode = true;
   state.activeSwipe.taskDate = currentTask ? (currentTask.date || currentTask.id || getTodayDateString()) : getTodayDateString();
+  state.studySourcePage = 'vocab-page';
+  updateBackButtonsTarget();
   
   showPage('active-study-page');
   renderSwipeCardStack();
